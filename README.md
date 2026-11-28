@@ -156,7 +156,6 @@ Do this before deploying the updated Compose file:
 7. Ensure the existing `data-web/` bind mount is writable by UID/GID 65532 on Linux.
 8. Configure HTTPS and the narrow immediate-proxy CIDR before exposing the service.
 
-
 ## Development and verification
 
 Python 3.15 (with Python 3.14 support) is the supported runtime. Dependencies are exact and hash-locked.
