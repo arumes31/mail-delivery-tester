@@ -86,6 +86,11 @@ printf '%s\n' 'your-smtp-password' > secrets/smtp_password
 printf '%s\n' 'your-imap-password' > secrets/imap_password
 : > secrets/admin_totp # leave empty to disable TOTP
 chmod 600 secrets/*
+# app containers run as UID/GID 65532 and must be able to read their secrets
+sudo chown 65532:65532 secrets/session_key secrets/admin_password secrets/admin_totp secrets/smtp_password secrets/imap_password
+# db_password is read by both PostgreSQL (UID 70) and the app; the 700 directory keeps other host users out
+chmod 644 secrets/db_password
+mkdir -p data-web
 sudo chown -R 65532:65532 data-web
 ```
 
