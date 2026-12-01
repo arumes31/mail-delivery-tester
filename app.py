@@ -1420,6 +1420,7 @@ def settings():
     if safe_config['ADMIN_PASSWORD']: safe_config['ADMIN_PASSWORD'] = '********'  # nosec
     if safe_config['ADMIN_TOTP_SECRET']: safe_config['ADMIN_TOTP_SECRET'] = '********'  # nosec
     if safe_config['DISCORD_WEBHOOK_URL']: safe_config['DISCORD_WEBHOOK_URL'] = '********'  # nosec
+    if safe_config['WEBHOOK_URL']: safe_config['WEBHOOK_URL'] = '********'  # nosec
     
     # Mask Database URL password
     import re
@@ -1790,18 +1791,18 @@ def api_blacklist_check():
                 logger.debug("MX lookup failed: %s", error)
 
             # Attempt 1: Default Resolver for main IP
-            ip = socket.gethostbyname(target)
-        except socket.gaierror:
+            ip = public_ipv4(socket.gethostbyname(target))
+        except (OSError, UnicodeError):
+            ip = None
+        if not ip:
+            # Attempt 2: Google DNS Fallback. A private answer from the local resolver is
+            # treated like no answer, so callers cannot tell internal names from unknown ones.
             try:
-                # Attempt 2: Google DNS Fallback
                 resolver = dns.resolver.Resolver()
                 resolver.nameservers = ['8.8.8.8', '8.8.4.4']
-                answers = resolver.resolve(target, 'A')
-                if answers:
-                    ip = str(answers[0])
-                else: raise Exception("No A record")
+                ip = str(resolver.resolve(target, 'A')[0])
             except Exception:
-                return jsonify({'error': 'Could not resolve hostname'}), 400
+                ip = None
 
     # The checker is public: refuse IP literals and names that resolve to non-public
     # addresses (container service names, LAN hosts, loopback), so it cannot be used to

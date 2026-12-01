@@ -178,3 +178,11 @@ def test_smtp_diagnostic_blocks_private_resolution_before_connect(client, monkey
     )
     assert response.status_code == 400
     assert 'private or reserved' in response.get_json()['error']
+
+
+def test_settings_page_masks_alert_webhook_url(client, monkeypatch):
+    monkeypatch.setitem(maildt.CONFIG, 'WEBHOOK_URL', 'https://hooks.example/secret-token-123')
+    authenticate_session(client)
+    response = client.get('/settings', base_url='https://maildt.test')
+    assert response.status_code == 200
+    assert b'secret-token-123' not in response.data
