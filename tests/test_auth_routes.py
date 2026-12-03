@@ -177,7 +177,7 @@ def test_smtp_diagnostic_blocks_private_resolution_before_connect(client, monkey
         json={'host': 'smtp.example.com', 'port': 465},
     )
     assert response.status_code == 400
-    assert 'private or reserved' in response.get_json()['error']
+    assert response.get_json()['error'] == maildt.SMTP_DESTINATION_REJECTED
 
 
 def test_settings_page_masks_alert_webhook_url(client, monkeypatch):

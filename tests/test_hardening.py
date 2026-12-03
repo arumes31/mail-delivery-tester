@@ -103,6 +103,7 @@ def test_widget_upload_rejects_html_and_serves_png_sandboxed(client):
         content_type='multipart/form-data',
     )
     assert response.status_code == 400
+    assert response.get_json()['error'] == 'Icon must be a PNG, JPEG, GIF, WebP or ICO image'
 
     response = client.post(
         '/api/widgets', base_url=BASE, headers={'X-CSRF-Token': CSRF},

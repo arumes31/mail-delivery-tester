@@ -2021,7 +2021,8 @@ def api_smtp_test():
         
         sock.send(b"QUIT\r\n")
     except SMTPDestinationError as e:
-        return jsonify({'error': str(e)}), 400
+        logger.info("SMTP diagnostic destination rejected: %s", e)
+        return jsonify({'error': SMTP_DESTINATION_REJECTED}), 400
     except Exception as e:
         logger.warning("SMTP diagnostic failed (%s)", type(e).__name__)
         log("Error: connection or protocol check failed")
@@ -2219,21 +2220,26 @@ def update_recipient(r_id):
 
 MAX_ICON_BYTES = 512 * 1024
 INVALID_WIDGET_URL = 'URL must be an absolute http:// or https:// link'
+SMTP_DESTINATION_REJECTED = 'SMTP destination rejected: use an allowlisted public host and port'
 
 def save_widget_icon(file):
-    """Stores an uploaded raster icon under a server-chosen name and returns its URL path."""
+    """Stores an uploaded raster icon under a server-chosen name.
+
+    Returns (url_path, None) on success or (None, user-facing error message).
+    Errors are returned, not raised, so no exception text reaches the client.
+    """
     data = file.read(MAX_ICON_BYTES + 1)
     if len(data) > MAX_ICON_BYTES:
-        raise ValueError('Icon must be at most 512 KB')
+        return None, 'Icon must be at most 512 KB'
     # The extension (and therefore the served Content-Type) comes from the magic bytes,
     # never from the client-supplied filename, so HTML/SVG payloads are rejected.
     ext = detect_image_type(data)
     if ext is None:
-        raise ValueError('Icon must be a PNG, JPEG, GIF, WebP or ICO image')
+        return None, 'Icon must be a PNG, JPEG, GIF, WebP or ICO image'
     filename = f"{uuid.uuid4().hex}.{ext}"
     with open(os.path.join(UPLOAD_FOLDER, filename), 'wb') as fh:
         fh.write(data)
-    return f"/custom_icons/{filename}"
+    return f"/custom_icons/{filename}", None
 
 @app.route('/api/widgets', methods=['GET', 'POST'])
 @login_required
@@ -2267,10 +2273,9 @@ def api_widgets():
             if 'icon_file' in request.files:
                 file = request.files['icon_file']
                 if file and file.filename:
-                    try:
-                        image_path = save_widget_icon(file)
-                    except ValueError as e:
-                        return jsonify({'error': str(e)}), 400
+                    image_path, icon_error = save_widget_icon(file)
+                    if icon_error:
+                        return jsonify({'error': icon_error}), 400
 
             new_w = CustomWidget(
                 title=title,
@@ -2377,10 +2382,10 @@ def api_widget_detail(w_id):
                 if 'icon_file' in request.files:
                     file = request.files['icon_file']
                     if file and file.filename:
-                        try:
-                            widget.image_path = save_widget_icon(file)
-                        except ValueError as e:
-                            return jsonify({'error': str(e)}), 400
+                        image_path, icon_error = save_widget_icon(file)
+                        if icon_error:
+                            return jsonify({'error': icon_error}), 400
+                        widget.image_path = image_path
 
             session_db.commit()
             return jsonify({'message': 'Updated'})
