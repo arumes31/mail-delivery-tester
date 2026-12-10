@@ -1,44 +1,77 @@
 <p align="center">
-  <img src="./assets/readme/hero.svg" width="100%" alt="MailDT sends a probe over SMTP, receives it over IMAP, and measures delivery latency plus SPF, DKIM and DMARC results">
+  <img src="./assets/readme/hero.svg?v=2" width="100%" alt="MailDT sends a probe over SMTP, receives it over IMAP, and measures delivery latency plus SPF, DKIM and DMARC results">
 </p>
 
 <p align="center">
   <a href="https://github.com/arumes31/mail-delivery-tester/actions/workflows/ci.yml"><img src="https://github.com/arumes31/mail-delivery-tester/actions/workflows/ci.yml/badge.svg" alt="Python CI"></a>
   <a href="https://github.com/arumes31/mail-delivery-tester/actions/workflows/container.yml"><img src="https://github.com/arumes31/mail-delivery-tester/actions/workflows/container.yml/badge.svg" alt="Container"></a>
+  <a href="https://github.com/arumes31/mail-delivery-tester/actions/workflows/codeql.yml"><img src="https://github.com/arumes31/mail-delivery-tester/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#configuration">Configuration</a> ·
+  <a href="#key-features">Features</a> ·
+  <a href="#getting-started">Getting started</a> ·
+  <a href="#project-architecture">Architecture</a> ·
   <a href="#security-model">Security model</a> ·
-  <a href="#development-and-verification">Development</a>
+  <a href="#development-workflow">Development</a>
 </p>
 
 # MailDT — Mail Delivery Monitor
 
-MailDT is a self-hosted SMTP/IMAP delivery monitor. It sends unique probes, watches for their return, measures delivery latency, checks SPF/DKIM/DMARC signals, and exposes authenticated operational diagnostics.
+MailDT is a self-hosted SMTP/IMAP delivery monitor. It sends unique probes through your mail server, watches for their return, measures delivery latency, checks SPF/DKIM/DMARC results, and alerts you when mail is late. A set of mail diagnostics tools is included.
 
-## What it does
+## Key Features
 
 | Tool | What you get |
 |---|---|
-| **Live Monitor** | Probe history, delivery latency, and alerts when a probe exceeds `ALERT_THRESHOLD` |
+| **Live Monitor** | Probe history, delivery latency, and alerts (email, Discord, webhook) when a probe exceeds its threshold |
 | **Mail Tester** | Send a message to the monitored inbox and see its authentication results |
 | **SMTP Diagnostics** | Interactive SMTP conversation with an allowlisted server (login required) |
 | **Blacklist Check** | DNSBL lookup for a public IP, hostname, or domain MX |
 | **Decode Spam Headers** | Readable report of `Received` hops and anti-spam headers |
 | **Home dashboard** | Pinned links (public or private) to your own tools; optional WHOIS and Web Check pages |
 
-## How it works
+## Project Architecture
 
-1. The **scheduler** sends a probe every `SEND_INTERVAL` seconds through your SMTP server. Each probe carries a private receipt token.
+```mermaid
+flowchart LR
+    S[scheduler] -- "probe + private token (SMTP)" --> M[(your mail servers)]
+    M -- "IMAP poll" --> S
+    S --> DB[(PostgreSQL)]
+    W[web app] --> DB
+    P[HTTPS reverse proxy] --> W
+    S -. "late probe" .-> A[email / Discord / webhook]
+```
+
+1. The **scheduler** sends a probe to each recipient at its interval. Each probe carries a private receipt token.
 2. It polls the IMAP inbox every `CHECK_INTERVAL` seconds and accepts only probes whose token matches.
-3. Delivery latency and SPF/DKIM/DMARC results go to PostgreSQL; the **web** app shows them and raises alerts for late probes.
+3. Delivery latency and SPF/DKIM/DMARC results go to PostgreSQL; the **web** app shows them, and late probes raise alerts.
 
-The web and scheduler services share one container image, run next to PostgreSQL, and sit behind your own HTTPS reverse proxy.
+The web and scheduler services share one container image, run next to PostgreSQL on an internal network, and sit behind your own HTTPS reverse proxy. There is one administrator account; anonymous visitors see masked recipient addresses and the public tools only.
 
-## Quick start
+## Technology Stack
+
+| Layer | Technology |
+|---|---|
+| Runtime | Python 3.15 (3.14 supported), Gunicorn 26.2 |
+| Web | Flask 3.1, Jinja2 templates, Bootstrap, Font Awesome and SortableJS (all served locally, no CDN) |
+| Data | PostgreSQL 17, SQLAlchemy 2.1, psycopg2 |
+| Scheduling | APScheduler 3.11 |
+| Mail and DNS | `smtplib`/`imaplib` over verified TLS, dnspython 2.9 |
+| Authentication | Signed session cookies, optional TOTP (pyotp 2.10) |
+| Packaging | Docker (non-root, read-only), Docker Compose, hash-locked `requirements.txt` |
+| Quality | Ruff, pytest, Bandit, pip-audit, CodeQL, Trivy, gitleaks |
+
+## Getting Started
+
+### Prerequisites
+
+- Docker with the Compose plugin
+- An SMTP account and an IMAP mailbox for the probes
+- An HTTPS reverse proxy (session cookies are `Secure`, so login needs HTTPS)
+
+### Quick start
 
 ```bash
 cp .env.example .env
@@ -60,18 +93,7 @@ The web port binds to `127.0.0.1:5000` by default. Keep it loopback-only and ter
 TRUSTED_PROXY_CIDRS=172.20.0.5/32
 ```
 
-Do not set a broad public CIDR. When no proxy is used, leave `TRUSTED_PROXY_CIDRS` empty; forwarded headers will be ignored.
-
-### SMTP diagnostic egress policy
-
-Only configured hosts and ports are eligible:
-
-```dotenv
-SMTP_DIAGNOSTIC_ALLOWED_HOSTS=smtp1.example.com,smtp2.example.com
-SMTP_DIAGNOSTIC_ALLOWED_PORTS=25,465,587
-```
-
-Every DNS answer must be globally routable. Use network-level egress policy as an additional control. If the production SMTP host is private, normal probe delivery still works, but the interactive diagnostic will reject it.
+Do not set a broad public CIDR. When no proxy is used, leave `TRUSTED_PROXY_CIDRS` empty; forwarded headers will be ignored. Rate limits are per client IP, so a proxy that is not listed here makes all visitors share one limit.
 
 ### Secrets
 
@@ -104,7 +126,7 @@ docker compose exec db psql -U maildt -d maildt -c '\password maildt'
 
 Write that same new value to `secrets/db_password`, then deploy the updated stack. If the database username differs, substitute it in both places.
 
-## Configuration
+### Configuration
 
 The full non-secret template is [.env.example](.env.example). Important settings include:
 
@@ -121,34 +143,18 @@ The full non-secret template is [.env.example](.env.example). Important settings
 
 The Compose stack mounts `DB_PASS_FILE`, `SECRET_KEY_FILE`, `ADMIN_PASSWORD_FILE`, `ADMIN_TOTP_SECRET_FILE`, `SMTP_PASS_FILE`, and `IMAP_PASS_FILE` inside the containers. Direct environment variables remain supported for non-Compose deployments, but setting both forms for one secret is rejected.
 
-## Security model
+### SMTP diagnostic egress policy
 
-MailDT intentionally fails closed:
+Only configured hosts and ports are eligible:
 
-- the database password, Flask signing key, administrator name, and administrator password have no defaults
-- deployment secrets can be mounted from files and the supplied Compose stacks do so
-- changing the signing key, administrator password, user, or TOTP secret invalidates every existing session
-- authentication stores a versioned user identity, not a forgeable `logged_in` boolean
-- TOTP handoff state expires after five minutes and never stores or returns the submitted password; each TOTP code is accepted only once
-- login and public tool rate limits are stored in the database, so they are shared by all Gunicorn workers and survive worker restarts
-- session cookies are always `Secure`, `HttpOnly`, and `SameSite=Lax`; deploy behind HTTPS
-- forwarded client/scheme/host headers are accepted only from `TRUSTED_PROXY_CIDRS`
-- state-changing administrator operations require a session-bound CSRF token
-- SMTP diagnostics require authentication, an exact host/port allowlist, and a public DNS result; IP literals, loopback, private, link-local, multicast, unspecified, reserved, and mixed public/private answers are rejected
-- the validated SMTP IP is dialed directly, preventing a second DNS lookup from rebinding the connection
-- every credential-bearing SMTP/IMAP connection (probes, inbox polling, alert mail, diagnostics) verifies the server certificate chain and hostname over TLS 1.2+; mail servers signed by a private CA need `MAIL_TLS_CA_FILE`
-- returned probes are accepted only with a private receipt token carried in the outbound probe; the probe GUID shown on the dashboard is not sufficient to fake a delivery
-- inbox polling isolates each message: malformed, forged, unknown, or duplicate messages are logged and removed instead of blocking later polls, database errors are rolled back per message, and received subjects are escaped before logging
-- the public decoder caps input at 256 KiB and 100 `Received` hops, runs under a memory limit, and reads at most 4 MiB of report output; the public blacklist check only accepts targets that are or resolve to public IPv4 addresses (internal names and private MX addresses are refused or skipped) and queries at most three MX addresses within a 25-second budget
-- decoder HTTP requests require HTTPS, do not follow redirects, have connect/read deadlines, and reject responses above 512 KiB; anonymous decoder runs perform no DNS or IP-geolocation lookups, and decoder errors are logged server-side instead of returned
-- the Content-Security-Policy allows only same-origin scripts and inline scripts carrying a per-request nonce; untrusted values (mail headers, decoder output, remote SMTP replies) are HTML-escaped before rendering
-- Pin links must be absolute `http(s)` URLs, and Pin icons must be PNG, JPEG, GIF, WebP, or ICO files (max 512 KB, detected by content); icons are served with a fixed image type and a sandboxing CSP
-- Mail Tester IDs are generated server-side and bound to the browser session that started the test; history queries return at most 500 rows, and anonymous callers can only filter by the masked recipient shown on the dashboard
-- the container runs as UID/GID 65532, has no runtime package manager, and is deployed read-only with all Linux capabilities dropped
+```dotenv
+SMTP_DIAGNOSTIC_ALLOWED_HOSTS=smtp1.example.com,smtp2.example.com
+SMTP_DIAGNOSTIC_ALLOWED_PORTS=25,465,587
+```
 
-The normal configured SMTP/IMAP monitor can reach private mail infrastructure. The interactive SMTP diagnostic is deliberately stricter because it accepts a browser-supplied target.
+Every DNS answer must be globally routable. Use network-level egress policy as an additional control. If the production SMTP host is private, normal probe delivery still works, but the interactive diagnostic will reject it.
 
-## Upgrading from an older deployment
+### Upgrading from an older deployment
 
 Do this before deploying the updated Compose file:
 
@@ -161,17 +167,74 @@ Do this before deploying the updated Compose file:
 7. Ensure the existing `data-web/` bind mount is writable by UID/GID 65532 on Linux.
 8. Configure HTTPS and the narrow immediate-proxy CIDR before exposing the service.
 
-## Development and verification
+## Project Structure
 
-Python 3.15 (with Python 3.14 support) is the supported runtime. Dependencies are exact and hash-locked.
+```text
+app.py                           Flask app: models, mail logic, routes, security headers
+scheduler.py                     APScheduler service (send, poll, delay check, cleanup)
+security.py                      Framework-free security helpers (secrets, allowlists, validation)
+http_utils.py                    Bounded HTTPS fetch used by the decoder
+spam_decoder.py                  Anti-spam header summary for the Mail Tester
+decode_wrapper.py                Resource-limited wrapper around the vendored decoder
+decode_spam_headers_official.py  Vendored upstream header decoder
+templates/  static/              Jinja2 pages and locally hosted CSS/JS/fonts
+tests/                           pytest security and regression suite
+scripts/test_postgresql.py       PostgreSQL startup and persistence check used by CI
+Dockerfile  docker-compose*.yml  Container image and Compose stacks
+.github/workflows/               CI, CodeQL, container build, dependency and secret scans
+```
+
+## Security model
+
+MailDT intentionally fails closed:
+
+- the database password, Flask signing key, administrator name, and administrator password have no defaults
+- deployment secrets can be mounted from files and the supplied Compose stacks do so
+- changing the signing key, administrator password, user, or TOTP secret invalidates every existing session
+- logging out revokes every issued session, so a copied session cookie stops working at logout instead of at its 8-hour expiry
+- authentication stores a versioned user identity, not a forgeable `logged_in` boolean
+- TOTP handoff state expires after five minutes and never stores or returns the submitted password; each TOTP code is accepted only once
+- login, public tool, and anonymous dashboard-API rate limits are stored in the database, so they are shared by all Gunicorn workers and survive worker restarts
+- session cookies are always `Secure`, `HttpOnly`, and `SameSite=Lax`; deploy behind HTTPS
+- forwarded client/scheme/host headers are accepted only from `TRUSTED_PROXY_CIDRS`
+- state-changing administrator operations require a session-bound CSRF token
+- administrator input is validated server-side: recipients must be a single well-formed address with a probe interval of at least 30 seconds, and Pin titles, icons, sizes, and ordering are restricted to known-safe values
+- SMTP diagnostics require authentication, an exact host/port allowlist, and a public DNS result; IP literals, loopback, private, link-local, multicast, unspecified, reserved, and mixed public/private answers are rejected
+- the validated SMTP IP is dialed directly, preventing a second DNS lookup from rebinding the connection
+- every credential-bearing SMTP/IMAP connection (probes, inbox polling, alert mail, diagnostics) verifies the server certificate chain and hostname over TLS 1.2+; mail servers signed by a private CA need `MAIL_TLS_CA_FILE`
+- returned probes are accepted only with a private receipt token carried in the outbound probe; the probe GUID shown on the dashboard is not sufficient to fake a delivery
+- inbox polling isolates each message: malformed, forged, unknown, or duplicate messages are logged and removed instead of blocking later polls, database errors are rolled back per message, and received subjects are escaped before logging
+- the public decoder caps input at 256 KiB and 100 `Received` hops, runs under a memory limit, and reads at most 4 MiB of report output; the public blacklist check only accepts targets that are or resolve to public IPv4 addresses (internal names and private MX addresses are refused or skipped) and queries at most three MX addresses within a 25-second budget
+- decoder HTTP requests require HTTPS, do not follow redirects, have connect/read deadlines, and reject responses above 512 KiB; anonymous decoder runs perform no DNS or IP-geolocation lookups, and decoder errors are logged server-side instead of returned
+- the Content-Security-Policy allows only same-origin resources and inline scripts carrying a per-request nonce, with no third-party hosts; untrusted values (mail headers, decoder output, remote SMTP replies) are HTML-escaped before rendering
+- Pin links must be absolute `http(s)` URLs, and Pin icons must be PNG, JPEG, GIF, WebP, or ICO files (max 512 KB, detected by content); icons are served with a fixed image type and a sandboxing CSP
+- Mail Tester IDs are generated server-side and bound to the browser session that started the test; history queries return at most 500 rows, and anonymous callers can only filter by the masked recipient shown on the dashboard
+- the container runs as UID/GID 65532, has no runtime package manager, and is deployed read-only with all Linux capabilities dropped
+
+The normal configured SMTP/IMAP monitor can reach private mail infrastructure. The interactive SMTP diagnostic is deliberately stricter because it accepts a browser-supplied target.
+
+### Data retention
+
+| Data | Kept for |
+|---|---|
+| Probe history (recipient address, timings, auth results) | 7 days |
+| Metric events (counts only) | 30 days |
+| Mail Tester messages (headers and body, capped at 256 KiB each) | Deleted when the result is shown, otherwise after 1 day |
+| Rate-limit entries (client IP) | 1 day at most |
+
+Recipient addresses are masked for anonymous visitors. Logs contain recipient addresses and probe IDs but no message bodies, passwords, or exception text.
+
+## Development Workflow
+
+- Work on a branch and open a pull request against `main`; `main` is not committed to directly.
+- Every pull request runs [Python CI](.github/workflows/ci.yml) (Ruff, pytest with a coverage floor, a PostgreSQL startup test, Bandit, pip-audit) on Python 3.14 and 3.15, plus CodeQL, dependency review, a gitleaks secret scan, and a container build. A daily Trivy scan checks for known vulnerabilities.
+- Dependabot proposes dependency and base-image updates. Actions and base images are pinned by digest.
+
+Local setup (Python 3.15, or 3.14):
 
 ```bash
 uv venv
 uv pip install --python .venv/bin/python --require-hashes -r requirements-dev.txt
-.venv/bin/ruff check .
-.venv/bin/pytest --cov=security --cov=http_utils --cov-fail-under=85
-.venv/bin/bandit -c pyproject.toml -r app.py scheduler.py spam_decoder.py decode_wrapper.py security.py http_utils.py -ll -ii
-.venv/bin/pip-audit -r requirements.txt
 ```
 
 Refresh locks only after reviewing upstream changes:
@@ -181,7 +244,33 @@ uv pip compile requirements.in --python-version 3.15 --generate-hashes --output-
 uv pip compile requirements-dev.in --python-version 3.15 --generate-hashes --output-file requirements-dev.txt
 ```
 
-`decode_spam_headers_official.py` is a vendored upstream decoder and is excluded from the first-party Ruff baseline. Local security fixes are intentionally narrow: duplicate-key removal and bounded HTTPS fetching. Keep its upstream source/version documented when replacing it, and rerun decoder fixtures plus the full security suite.
+## Coding Standards
+
+- Ruff is the linter (`line-length = 127`, rules `E4`, `E7`, `E9`, `F`, `I`); configuration lives in [pyproject.toml](pyproject.toml).
+- Security decisions belong in [security.py](security.py), which has no Flask or database imports so it can be tested in isolation.
+- Fail closed: a missing secret, unreadable limiter, or unparseable input is refused, never defaulted.
+- Never return exception text to clients or log it; log the exception type and pass untrusted text through `log_safe`.
+- Escape untrusted values with `escapeHTML` before any `innerHTML` use, and give every inline script the CSP nonce.
+- Serve CSS, JS, and fonts from `static/`; do not add CDN references.
+- `decode_spam_headers_official.py` is a vendored upstream decoder and is excluded from the first-party Ruff baseline. Local security fixes are intentionally narrow: duplicate-key removal and bounded HTTPS fetching. Keep its upstream source/version documented when replacing it, and rerun decoder fixtures plus the full security suite.
+
+## Testing
+
+Tests are pytest regression tests for the security boundaries: secret loading, proxy trust, redirects, SSRF allowlists, authentication and TOTP, CSRF, rate limits, uploads, mail parsing, and decoder limits. They run against SQLite by default; CI also exercises PostgreSQL.
+
+```bash
+.venv/bin/ruff check .
+.venv/bin/pytest --cov=security --cov=http_utils --cov-fail-under=85
+.venv/bin/bandit -c pyproject.toml -r app.py scheduler.py spam_decoder.py decode_wrapper.py security.py http_utils.py -ll -ii
+.venv/bin/pip-audit -r requirements.txt
+```
+
+## Contributing
+
+1. Open an issue or draft pull request describing the change.
+2. Branch from `main`, keep the change focused, and add a regression test for any security-relevant behaviour. [tests/test_hardening.py](tests/test_hardening.py) and [tests/test_security.py](tests/test_security.py) show the expected style.
+3. Run the commands in [Testing](#testing) before pushing.
+4. Update this README when behaviour, configuration, or the security model changes.
 
 ## Reporting vulnerabilities
 

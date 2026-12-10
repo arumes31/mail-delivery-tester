@@ -7,7 +7,16 @@ import pyotp
 import pytest
 
 import app as maildt
-from security import detect_image_type, safe_widget_color, safe_widget_url, totp_matched_step
+from security import (
+    bounded_int,
+    constant_time_equals,
+    detect_image_type,
+    safe_widget_color,
+    safe_widget_url,
+    totp_matched_step,
+    valid_email,
+    widget_field_error,
+)
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
 BASE = 'https://maildt.test'
@@ -22,6 +31,7 @@ def reset_state():
         for model in (maildt.RateLimitEvent, maildt.CustomWidget, maildt.ActiveTestSignal,
                       maildt.MailTest, maildt.EmailProbe):
             session_db.query(model).delete()
+        session_db.query(maildt.GlobalCounter).filter_by(counter_name=maildt.SESSION_EPOCH_COUNTER).delete()
         session_db.commit()
     finally:
         session_db.close()
@@ -209,3 +219,112 @@ def test_decoder_failure_hides_stderr_and_anonymous_runs_without_resolution(clie
     assert b'secret_path' not in response.data
     assert b'Traceback' not in response.data
     assert '-R' in calls[0] and '-r' not in calls[0]
+
+
+def test_logout_revokes_a_copied_session_cookie(client):
+    set_session(client, authenticated=True)
+    thief = maildt.app.test_client()
+    set_session(thief, authenticated=True)
+    assert thief.get('/settings', base_url=BASE).status_code == 200
+    try:
+        logout = client.post('/logout', base_url=BASE, data={'csrf_token': CSRF})
+        assert logout.status_code == 302
+        assert thief.get('/settings', base_url=BASE).status_code == 302
+    finally:
+        # Other test modules build sessions without an epoch.
+        session_db = maildt.Session()
+        session_db.query(maildt.GlobalCounter).filter_by(counter_name=maildt.SESSION_EPOCH_COUNTER).delete()
+        session_db.commit()
+        session_db.close()
+
+
+def test_login_survives_non_ascii_credentials_and_csrf(client):
+    set_session(client)
+    bad_token = client.post('/login', base_url=BASE, data={'csrf_token': 'tökén', 'username': 'a', 'password': 'b'})
+    assert bad_token.status_code == 403
+    response = client.post(
+        '/login', base_url=BASE, data={'csrf_token': CSRF, 'username': 'ädmin', 'password': 'pässwörd'}
+    )
+    assert response.status_code == 200
+    assert b'Invalid credentials' in response.data
+
+
+def test_constant_time_equals_handles_non_ascii():
+    assert constant_time_equals('pässwörd', 'pässwörd')
+    assert not constant_time_equals('pässwörd', 'password')
+    assert not constant_time_equals(None, 'None-ish')
+
+
+@pytest.mark.parametrize('candidate', [
+    None, 5, '', 'no-at-sign', 'a@b', 'two@at@example.com', 'a b@example.com',
+    'x@example.com\r\nBcc: victim@example.com', 'a@example.com, b@example.com',
+    '<script>@example.com', 'a' * 120 + '@example.com',
+])
+def test_valid_email_rejects_non_addresses(candidate):
+    assert valid_email(candidate) is None
+
+
+def test_valid_email_and_bounded_int_accept_good_values():
+    assert valid_email(' probe+tag@mail.example.com ') == 'probe+tag@mail.example.com'
+    assert bounded_int('60', 30, 100) == 60
+    for bad in (True, None, 'x', 5, 500, float('inf')):
+        assert bounded_int(bad, 30, 100) is None
+
+
+def test_widget_field_error():
+    assert widget_field_error('Docs', 'fa-brands fa-github', 'mini') is None
+    assert widget_field_error('x' * 101, 'fa-link', 'small')
+    assert widget_field_error('Docs', 'fa-link" onclick="x', 'small')
+    assert widget_field_error('Docs', 'fa-link', 'huge')
+    assert widget_field_error(None, 'fa-link', 'small')
+
+
+@pytest.mark.parametrize('payload', [
+    {'email': 'not-an-address'},
+    {'email': 'probe@example.com', 'send_interval': 1},
+    {'email': 'probe@example.com', 'alert_threshold': 'soon'},
+    ['probe@example.com'],
+])
+def test_recipient_api_rejects_invalid_input(client, payload):
+    set_session(client, authenticated=True)
+    response = client.post('/api/recipients', base_url=BASE, json=payload, headers={'X-CSRF-Token': CSRF})
+    assert response.status_code == 400
+
+
+def test_widget_api_rejects_oversized_title_and_bad_reorder(client):
+    set_session(client, authenticated=True)
+    created = client.post('/api/widgets', base_url=BASE, headers={'X-CSRF-Token': CSRF},
+                          data={'title': 'x' * 101, 'url': 'https://example.com'})
+    assert created.status_code == 400
+    reorder = client.post('/api/widgets/reorder', base_url=BASE, headers={'X-CSRF-Token': CSRF},
+                          json={'order': ['1; DROP TABLE custom_widgets']})
+    assert reorder.status_code == 400
+
+
+def test_anonymous_stats_polling_is_rate_limited(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(maildt, 'check_rate_limit', lambda *a, **k: (calls.append(a) or (False, 7, 0)))
+    for path in ('/api/stats', '/api/history'):
+        response = client.get(path, base_url=BASE)
+        assert response.status_code == 429
+        assert response.get_json()['retry_after'] == 7
+    set_session(client, authenticated=True)
+    assert client.get('/api/history', base_url=BASE).status_code == 200
+    assert calls == [('public-stats', 120)] * 2
+
+
+def test_cleanup_removes_uncollected_mail_tests_after_a_day(client):
+    session_db = maildt.Session()
+    old = maildt.utc_now() - datetime.timedelta(days=2)
+    session_db.add(maildt.MailTest(test_id='old-test-id-0000000', received_at=old, body='private'))
+    session_db.add(maildt.MailTest(test_id='new-test-id-0000000', body='fresh'))
+    session_db.add(maildt.RateLimitEvent(bucket='login', client_key='203.0.113.9', created_at=old))
+    session_db.commit()
+    session_db.close()
+    maildt.cleanup_old_probes()
+    session_db = maildt.Session()
+    try:
+        assert [t.test_id for t in session_db.query(maildt.MailTest)] == ['new-test-id-0000000']
+        assert session_db.query(maildt.RateLimitEvent).count() == 0
+    finally:
+        session_db.close()
