@@ -1,5 +1,6 @@
 import base64
 import json
+import socket
 import ssl
 import subprocess
 import sys
@@ -505,6 +506,48 @@ def test_blacklist_does_not_resolve_internal_names_for_anonymous_callers(client,
     assert response.status_code == 400
     assert '172.18.0.4' not in json.dumps(data)
     assert not [q for q in queries if q.startswith('4.0.18.172.')]
+
+
+def test_blacklist_answers_internal_and_unknown_names_identically(client, monkeypatch):
+    class FakeResolver:
+        def __init__(self):
+            self.nameservers = []
+
+        def resolve(self, name, rtype):
+            raise dns.resolver.NXDOMAIN()
+
+    def fake_gethostbyname(host):
+        if host == 'scheduler':
+            return '172.18.0.4'
+        raise socket.gaierror('unknown')
+
+    monkeypatch.setattr(maildt.dns.resolver, 'Resolver', FakeResolver)
+    monkeypatch.setattr(maildt.socket, 'gethostbyname', fake_gethostbyname)
+    internal = client.get('/api/diagnostics/blacklist?target=scheduler', base_url=BASE)
+    unknown = client.get('/api/diagnostics/blacklist?target=nonexistent', base_url=BASE)
+    assert internal.status_code == unknown.status_code == 400
+    assert internal.get_json() == unknown.get_json()
+
+
+def test_blacklist_falls_back_to_public_dns_for_private_local_answers(client, monkeypatch):
+    queries = []
+
+    class FakeResolver:
+        def __init__(self):
+            self.nameservers = []
+
+        def resolve(self, name, rtype):
+            if rtype == 'A' and name == 'split.example.com':
+                return ['8.8.4.4']
+            if rtype != 'MX':
+                queries.append(name)
+            raise dns.resolver.NXDOMAIN()
+
+    monkeypatch.setattr(maildt.dns.resolver, 'Resolver', FakeResolver)
+    monkeypatch.setattr(maildt.socket, 'gethostbyname', lambda host: '10.0.0.9')
+    data = client.get('/api/diagnostics/blacklist?target=split.example.com', base_url=BASE).get_json()
+    assert data['resolved_ip'] == '8.8.4.4'
+    assert not [q for q in queries if q.startswith('9.0.0.10.')]
 
 
 def test_blacklist_skips_private_mx_addresses(client, monkeypatch):
