@@ -1,6 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-labelledby="t d">
   <title id="t">MailDT: mail delivery monitor</title>
   <desc id="d">A probe envelope travels from SMTP send to IMAP receive, with delivery latency and SPF, DKIM and DMARC checks.</desc>
+  <style><![CDATA[
+    .hero-probe { animation: hero-travel 4s ease-in-out infinite; }
+    .hero-checks { animation: hero-confirm 4s ease-in-out infinite; }
+    @keyframes hero-travel {
+      0% { transform: translateX(0); opacity: 0; }
+      10%, 85% { opacity: 1; }
+      95%, 100% { transform: translateX(578px); opacity: 0; }
+    }
+    @keyframes hero-confirm { 0%, 80% { opacity: .6; } 92% { opacity: 1; } 100% { opacity: .6; } }
+    @media (prefers-reduced-motion: reduce) {
+      .hero-probe { animation: none; opacity: 0; }
+      .hero-checks { animation: none; opacity: 1; }
+    }
+  ]]></style>
   <rect width="1200" height="360" rx="24" fill="#1e1533"/>
   <g transform="translate(80 70) scale(1.1)">
     <rect width="100" height="100" rx="20" fill="#6f42c1"/>
@@ -13,6 +27,8 @@
     <text x="230" y="118" fill="#fff" font-size="64" font-weight="700">MailDT</text>
     <text x="232" y="160" fill="#c9b8f0" font-size="26">Know when your mail is late, before your users do.</text>
     <!-- probe path -->
+    <!-- decorative: the static diagram is complete without it -->
+    <circle class="hero-probe" cx="310" cy="262" r="7" fill="#fff" opacity="0"/>
     <g font-size="22" font-weight="600">
       <rect x="80" y="230" width="220" height="64" rx="14" fill="#2c2147" stroke="#6f42c1" stroke-width="2"/>
       <text x="190" y="270" fill="#fff" text-anchor="middle">SMTP send</text>
@@ -27,6 +43,6 @@
     </g>
     <text x="394" y="248" fill="#f0a6c9" font-size="18" text-anchor="middle">probe + token</text>
     <text x="804" y="248" fill="#f0a6c9" font-size="18" text-anchor="middle">latency</text>
-    <text x="1010" y="326" fill="#2fb380" font-size="18" text-anchor="middle">SPF · DKIM · DMARC</text>
+    <text class="hero-checks" x="1010" y="326" fill="#2fb380" font-size="18" text-anchor="middle">SPF · DKIM · DMARC</text>
   </g>
 </svg>
