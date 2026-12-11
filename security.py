@@ -390,10 +390,11 @@ _WIDGET_ICON = re.compile(r"fa-[a-z0-9-]+( fa-[a-z0-9-]+)*")
 
 def widget_field_error(title, icon, size) -> str | None:
     """User-facing reason the widget text fields are unacceptable, or None."""
-    if not isinstance(title, str) or not 0 < len(title.strip()) <= 100:
+    # The stored (unstripped) title must fit the 100-character column.
+    if not isinstance(title, str) or not title.strip() or len(title) > 100:
         return "Title must be 1 to 100 characters"
     if not isinstance(icon, str) or len(icon) > 50 or not _WIDGET_ICON.fullmatch(icon):
         return "Icon must be a Font Awesome class such as fa-link"
-    if size not in WIDGET_SIZES:
+    if not isinstance(size, str) or size not in WIDGET_SIZES:
         return "Size must be mini, small, medium or large"
     return None

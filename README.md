@@ -191,7 +191,7 @@ MailDT intentionally fails closed:
 - the database password, Flask signing key, administrator name, and administrator password have no defaults
 - deployment secrets can be mounted from files and the supplied Compose stacks do so
 - changing the signing key, administrator password, user, or TOTP secret invalidates every existing session
-- logging out revokes every issued session, so a copied session cookie stops working at logout instead of at its 8-hour expiry
+- logging out revokes every issued session, so a copied session cookie stops working at logout instead of at its 8-hour expiry; if the revocation cannot be stored, logout reports the failure instead of pretending to succeed
 - authentication stores a versioned user identity, not a forgeable `logged_in` boolean
 - TOTP handoff state expires after five minutes and never stores or returns the submitted password; each TOTP code is accepted only once
 - login, public tool, and anonymous dashboard-API rate limits are stored in the database, so they are shared by all Gunicorn workers and survive worker restarts
@@ -219,7 +219,7 @@ The normal configured SMTP/IMAP monitor can reach private mail infrastructure. T
 |---|---|
 | Probe history (recipient address, timings, auth results) | 7 days |
 | Metric events (counts only) | 30 days |
-| Mail Tester messages (headers and body, capped at 256 KiB each) | Deleted when the result is shown, otherwise after 1 day |
+| Mail Tester messages (headers and body, capped at 262,144 characters each) | Deleted when the result is shown, otherwise after 1 day |
 | Rate-limit entries (client IP) | 1 day at most |
 
 Recipient addresses are masked for anonymous visitors. Logs contain recipient addresses and probe IDs but no message bodies, passwords, or exception text.

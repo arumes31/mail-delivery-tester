@@ -277,6 +277,8 @@ def test_widget_field_error():
     assert widget_field_error('Docs', 'fa-link" onclick="x', 'small')
     assert widget_field_error('Docs', 'fa-link', 'huge')
     assert widget_field_error(None, 'fa-link', 'small')
+    assert widget_field_error(' ' * 101 + 'x', 'fa-link', 'small')
+    assert widget_field_error('Docs', 'fa-link', [])
 
 
 @pytest.mark.parametrize('payload', [
@@ -299,6 +301,37 @@ def test_widget_api_rejects_oversized_title_and_bad_reorder(client):
     reorder = client.post('/api/widgets/reorder', base_url=BASE, headers={'X-CSRF-Token': CSRF},
                           json={'order': ['1; DROP TABLE custom_widgets']})
     assert reorder.status_code == 400
+
+
+def test_widget_reorder_accepts_the_string_ids_the_page_sends(client):
+    set_session(client, authenticated=True)
+    ids = [
+        client.post('/api/widgets', base_url=BASE, headers={'X-CSRF-Token': CSRF},
+                    data={'title': title, 'url': 'https://example.com'}).get_json()['id']
+        for title in ('first', 'second')
+    ]
+    reorder = client.post('/api/widgets/reorder', base_url=BASE, headers={'X-CSRF-Token': CSRF},
+                          json={'order': [str(ids[1]), str(ids[0])]})
+    assert reorder.status_code == 200
+    listed = client.get('/api/widgets', base_url=BASE).get_json()
+    assert [w['title'] for w in listed] == ['second', 'first']
+
+
+def test_login_and_logout_fail_closed_when_the_session_epoch_is_unavailable(client, monkeypatch):
+    set_session(client)
+    monkeypatch.setattr(maildt, 'current_session_epoch', lambda: None)
+    login = client.post('/login', base_url=BASE, data={
+        'csrf_token': CSRF, 'username': maildt.CONFIG['ADMIN_USER'], 'password': maildt.CONFIG['ADMIN_PASSWORD'],
+    })
+    assert login.status_code == 503
+    with client.session_transaction(base_url=BASE) as current:
+        assert 'user' not in current
+
+    monkeypatch.undo()
+    set_session(client, authenticated=True)
+    monkeypatch.setattr(maildt, 'revoke_sessions', lambda: False)
+    assert client.post('/logout', base_url=BASE, data={'csrf_token': CSRF}).status_code == 503
+    assert client.get('/settings', base_url=BASE).status_code == 200
 
 
 def test_anonymous_stats_polling_is_rate_limited(client, monkeypatch):

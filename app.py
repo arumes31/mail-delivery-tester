@@ -1276,7 +1276,10 @@ def current_session_epoch():
 
 
 def revoke_sessions():
-    """Invalidate every issued session cookie, so a copied cookie dies at logout."""
+    """Invalidate every issued session cookie, so a copied cookie dies at logout.
+
+    Returns False when the revocation could not be stored.
+    """
     session_db = Session()
     try:
         updated = session_db.query(GlobalCounter).filter_by(counter_name=SESSION_EPOCH_COUNTER).update(
@@ -1285,12 +1288,14 @@ def revoke_sessions():
         if not updated:
             session_db.add(GlobalCounter(counter_name=SESSION_EPOCH_COUNTER, count=1))
         session_db.commit()
+        return True
     except Exception as e:
         logger.error("Session revocation failed (%s)", type(e).__name__)
         session_db.rollback()
+        return False
     finally:
         session_db.close()
-    g.pop('session_epoch', None)
+        g.pop('session_epoch', None)
 
 
 def is_authenticated():
@@ -1399,10 +1404,15 @@ def login():
                 session['pending_next_endpoint'] = next_endpoint
                 return render_template('login.html', show_totp=True)
 
+        epoch = current_session_epoch()
+        if epoch is None:
+            return render_template(
+                'login.html', error='Sign-in is temporarily unavailable. Please try again.', show_totp=False
+            ), 503
         session.clear()
         session['user'] = CONFIG['ADMIN_USER']
         session['session_version'] = AUTH_SESSION_VERSION
-        session['session_epoch'] = current_session_epoch()
+        session['session_epoch'] = epoch
         session.permanent = True
         csrf_token()
         clear_rate_limit('login')
@@ -1420,7 +1430,9 @@ def login():
 @login_required
 @csrf_protected
 def logout():
-    revoke_sessions()
+    # Keep the session on failure so the administrator can retry the revocation.
+    if not revoke_sessions():
+        return 'Logout failed: sessions could not be revoked. Please try again.', 503
     session.clear()
     return redirect(url_for('login'))
 
@@ -2384,8 +2396,11 @@ def api_widgets_reorder():
     try:
         payload = request.get_json(silent=True)
         order_list = payload.get('order') if isinstance(payload, dict) else None
-        if (not isinstance(order_list, list) or len(order_list) > MAX_WIDGETS_REORDER
-                or not all(type(w_id) is int for w_id in order_list)):
+        if not isinstance(order_list, list) or len(order_list) > MAX_WIDGETS_REORDER:
+            return jsonify({'error': 'order must be a list of widget IDs'}), 400
+        # The page sends the IDs as data-attribute strings.
+        order_list = [bounded_int(w_id, 1, 2**31 - 1) for w_id in order_list]
+        if None in order_list:
             return jsonify({'error': 'order must be a list of widget IDs'}), 400
         for index, w_id in enumerate(order_list):
             widget = session_db.get(CustomWidget, w_id)
@@ -2458,18 +2473,19 @@ def api_widget_detail(w_id):
                 if 'is_private' in request.form:
                     widget.is_private = request.form.get('is_private').lower() == 'true'
                 
-                if 'icon_file' in request.files:
-                    file = request.files['icon_file']
-                    if file and file.filename:
-                        image_path, icon_error = save_widget_icon(file)
-                        if icon_error:
-                            return jsonify({'error': icon_error}), 400
-                        widget.image_path = image_path
 
             field_error = widget_field_error(widget.title, widget.icon, widget.size)
             if field_error:
                 session_db.rollback()
                 return jsonify({'error': field_error}), 400
+            # Stored only after validation so a rejected update leaves no orphaned file.
+            file = request.files.get('icon_file')
+            if file and file.filename:
+                image_path, icon_error = save_widget_icon(file)
+                if icon_error:
+                    session_db.rollback()
+                    return jsonify({'error': icon_error}), 400
+                widget.image_path = image_path
             session_db.commit()
             return jsonify({'message': 'Updated'})
     finally:
@@ -2555,7 +2571,7 @@ def api_stats_overview():
 
 def public_api_limited():
     """429 response once an anonymous caller exceeds the dashboard polling budget."""
-    # The dashboard polls every 5 s; this leaves room for several open tabs.
+    # Generous for a human reloading the dashboard, tight enough to stop scraping.
     allowed, retry_after, _ = check_rate_limit('public-stats', 120)
     if allowed:
         return None
