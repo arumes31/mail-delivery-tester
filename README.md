@@ -21,6 +21,23 @@
 
 MailDT is a self-hosted SMTP/IMAP delivery monitor. It sends unique probes through your mail server, watches for their return, measures delivery latency, checks SPF/DKIM/DMARC results, and alerts you when mail is late. A set of mail diagnostics tools is included.
 
+<p align="center">
+  <img src="./assets/readme/live-monitor.png" width="100%" alt="Live Monitor showing the latest probe per recipient with latency, SPF, DKIM and DMARC results, next to 1-hour, 24-hour and all-time analytics">
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="./assets/readme/home.png" alt="Home dashboard with tool tiles and pinned links"></td>
+    <td width="50%"><img src="./assets/readme/decode-spam-headers.png" alt="Spam header decoder report listing extracted domains, mail client and SpamAssassin results"></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Home: tools and pinned links</sub></td>
+    <td align="center"><sub>Decode Spam Headers report</sub></td>
+  </tr>
+</table>
+
+<sub>Screenshots use demo data on example.com addresses.</sub>
+
 ## Key Features
 
 | Tool | What you get |
