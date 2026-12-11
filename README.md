@@ -162,8 +162,8 @@ Do this before deploying the updated Compose file:
 2. Rotate the old Flask `SECRET_KEY` and administrator password. Reusing either documented default is rejected. The new signing key invalidates all old browser sessions.
 3. If the database still uses the example password, rotate the PostgreSQL role interactively before replacing the secret. Avoid putting the new password in shell history or a process argument.
 4. Rotate SMTP/IMAP credentials if example or previously disclosed values were used.
-5. Create the secret files described in [Secrets](#secrets) with restrictive host permissions.
-6. Replace `.env` from `.env.example`; remove legacy `DB_PASS`, `SECRET_KEY`, `ADMIN_PASSWORD`, `SMTP_PASS`, and `IMAP_PASS` entries so they do not conflict with mounted files.
+5. Create the secret files described in [Secrets](#secrets) with restrictive host permissions. For an existing database, do not generate a new `secrets/db_password`: write the role's current (or just-rotated) password to it.
+6. Replace `.env` from `.env.example` and carry over your existing non-secret settings (in particular `DB_USER` and `DB_NAME`, which must match the existing database); remove legacy `DB_PASS`, `SECRET_KEY`, `ADMIN_PASSWORD`, `SMTP_PASS`, and `IMAP_PASS` entries so they do not conflict with mounted files.
 7. Ensure the existing `data-web/` bind mount is writable by UID/GID 65532 on Linux.
 8. Configure HTTPS and the narrow immediate-proxy CIDR before exposing the service.
 
@@ -206,7 +206,7 @@ MailDT intentionally fails closed:
 - inbox polling isolates each message: malformed, forged, unknown, or duplicate messages are logged and removed instead of blocking later polls, database errors are rolled back per message, and received subjects are escaped before logging
 - the public decoder caps input at 256 KiB and 100 `Received` hops, runs under a memory limit, and reads at most 4 MiB of report output; the public blacklist check only accepts targets that are or resolve to public IPv4 addresses (internal names and private MX addresses are refused or skipped) and queries at most three MX addresses within a 25-second budget
 - decoder HTTP requests require HTTPS, do not follow redirects, have connect/read deadlines, and reject responses above 512 KiB; anonymous decoder runs perform no DNS or IP-geolocation lookups, and decoder errors are logged server-side instead of returned
-- the Content-Security-Policy allows only same-origin resources and inline scripts carrying a per-request nonce, with no third-party hosts; untrusted values (mail headers, decoder output, remote SMTP replies) are HTML-escaped before rendering
+- the Content-Security-Policy allows no third-party hosts: only same-origin resources, inline scripts carrying a per-request nonce, inline styles, and `data:` images and fonts; untrusted values (mail headers, decoder output, remote SMTP replies) are HTML-escaped before rendering
 - Pin links must be absolute `http(s)` URLs, and Pin icons must be PNG, JPEG, GIF, WebP, or ICO files (max 512 KB, detected by content); icons are served with a fixed image type and a sandboxing CSP
 - Mail Tester IDs are generated server-side and bound to the browser session that started the test; history queries return at most 500 rows, and anonymous callers can only filter by the masked recipient shown on the dashboard
 - the container runs as UID/GID 65532, has no runtime package manager, and is deployed read-only with all Linux capabilities dropped
@@ -219,10 +219,12 @@ The normal configured SMTP/IMAP monitor can reach private mail infrastructure. T
 |---|---|
 | Probe history (recipient address, timings, auth results) | 7 days |
 | Metric events (counts only) | 30 days |
-| Mail Tester messages (headers and body, capped at 262,144 characters each) | Deleted when the result is shown, otherwise after 1 day |
-| Rate-limit entries (client IP) | 1 day at most |
+| Mail Tester messages (headers and body, capped at 262,144 characters each) | Deleted when the result is shown, otherwise after 1 to 2 days |
+| Rate-limit entries (client IP) | 1 to 2 days at most |
 
-Recipient addresses are masked for anonymous visitors. Logs contain recipient addresses and probe IDs but no message bodies, passwords, or exception text.
+Cleanup runs once every 24 hours, so a row can outlive its limit by up to a day (longer if a run fails).
+
+Recipient addresses are masked for anonymous visitors. Logs contain recipient addresses and probe IDs, but no passwords or received message bodies. Errors are logged by exception type; the exceptions are a rejected SMTP diagnostic target (its fixed reason) and a decoder failure (the decoder's error output, which can quote pasted headers).
 
 ## Development Workflow
 
