@@ -71,7 +71,7 @@ services:
 
   scheduler:
     <<: *app
-    command: ["gunicorn", "--workers", "1", "--threads", "2", "--bind", "0.0.0.0:5001", "--timeout", "30", "--graceful-timeout", "30", "--keep-alive", "5", "--limit-request-line", "4094", "--limit-request-fields", "100", "--limit-request-field_size", "8190", "--access-logfile", "-", "--error-logfile", "-", "--capture-output", "scheduler:app"]
+    command: ["gunicorn", "--no-control-socket", "--workers", "1", "--threads", "2", "--bind", "0.0.0.0:5001", "--timeout", "30", "--graceful-timeout", "30", "--keep-alive", "5", "--limit-request-line", "4094", "--limit-request-fields", "100", "--limit-request-field_size", "8190", "--access-logfile", "-", "--error-logfile", "-", "--capture-output", "scheduler:app"]
     environment:
       <<: *app-environment
       SERVICE_NAME: scheduler
