@@ -350,3 +350,51 @@ def probe_receipt_token(secret_key: str, guid: str) -> str:
 
 def valid_probe_receipt(secret_key: str, guid: str, token: str | None) -> bool:
     return bool(token) and hmac.compare_digest(probe_receipt_token(secret_key, guid), token)
+
+
+def constant_time_equals(left, right) -> bool:
+    """Constant-time text comparison; hmac.compare_digest raises on non-ASCII str."""
+    return hmac.compare_digest(
+        str(left).encode("utf-8", "surrogatepass"),
+        str(right).encode("utf-8", "surrogatepass"),
+    )
+
+
+_EMAIL = re.compile(r"[^@\s<>,;:\"\x00-\x1f\x7f]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+
+
+def valid_email(candidate, limit: int = 120) -> str | None:
+    """Return a trimmed single mailbox address, or None when it is not one."""
+    if not isinstance(candidate, str):
+        return None
+    address = candidate.strip()
+    if len(address) > limit or not _EMAIL.fullmatch(address):
+        return None
+    return address
+
+
+def bounded_int(value, minimum: int, maximum: int) -> int | None:
+    """Return VALUE as an int within [minimum, maximum], or None."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if minimum <= number <= maximum else None
+
+
+WIDGET_SIZES = frozenset({"mini", "small", "medium", "large"})
+_WIDGET_ICON = re.compile(r"fa-[a-z0-9-]+( fa-[a-z0-9-]+)*")
+
+
+def widget_field_error(title, icon, size) -> str | None:
+    """User-facing reason the widget text fields are unacceptable, or None."""
+    # The stored (unstripped) title must fit the 100-character column.
+    if not isinstance(title, str) or not title.strip() or len(title) > 100:
+        return "Title must be 1 to 100 characters"
+    if not isinstance(icon, str) or len(icon) > 50 or not _WIDGET_ICON.fullmatch(icon):
+        return "Icon must be a Font Awesome class such as fa-link"
+    if not isinstance(size, str) or size not in WIDGET_SIZES:
+        return "Size must be mini, small, medium or large"
+    return None

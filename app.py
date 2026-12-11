@@ -1,6 +1,5 @@
 import datetime
 import email
-import hmac
 import imaplib
 import json
 import logging
@@ -37,7 +36,7 @@ from flask import (
     session,
     url_for,
 )
-from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String, create_engine, desc
+from sqlalchemy import Boolean, Column, DateTime, Index, Integer, String, create_engine, desc, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import declarative_base, scoped_session, sessionmaker
 
@@ -45,6 +44,8 @@ from security import (
     WIDGET_ICON_TYPES,
     SMTPDestinationError,
     TrustedProxyMiddleware,
+    bounded_int,
+    constant_time_equals,
     detect_image_type,
     log_safe,
     mask_email,
@@ -61,7 +62,9 @@ from security import (
     safe_widget_url,
     session_version,
     totp_matched_step,
+    valid_email,
     valid_probe_receipt,
+    widget_field_error,
 )
 from spam_decoder import decode_spam_headers
 
@@ -722,6 +725,8 @@ STATS_CACHE = {
 }
 
 MAIL_TEST_ID_RE = re.compile(r'[A-Za-z0-9_-]{16,50}')
+# Stored mail-test text is capped: the sender controls the message size.
+MAIL_TEST_MAX_CHARS = 256 * 1024
 
 def decode_subject(msg):
     """Decode a Subject header without letting its declared charset raise."""
@@ -905,8 +910,8 @@ def process_test_message(session, msg, subject):
         test_id=test_id,
         subject=subject[:255],
         sender=str(msg.get("From", ""))[:120],
-        body=body,
-        headers=headers_str,
+        body=body[:MAIL_TEST_MAX_CHARS],
+        headers=headers_str[:MAIL_TEST_MAX_CHARS],
         spf_status=spf,
         dkim_status=dkim,
         dmarc_status=dmarc,
@@ -1238,10 +1243,9 @@ def apply_security_headers(response):
     # Routes serving user content (custom icons) set a stricter policy themselves.
     if 'Content-Security-Policy' not in response.headers:
         response.headers['Content-Security-Policy'] = (
-            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' "
-            "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
-            f"script-src 'self' 'nonce-{csp_nonce()}'; font-src 'self' data: "
-            "https://cdnjs.cloudflare.com; connect-src 'self'; frame-ancestors 'none'; "
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            f"script-src 'self' 'nonce-{csp_nonce()}'; font-src 'self' data:; "
+            "connect-src 'self'; frame-ancestors 'none'; "
             "base-uri 'self'; form-action 'self'; object-src 'none'"
         )
     response.headers['Referrer-Policy'] = 'no-referrer'
@@ -1253,14 +1257,56 @@ def apply_security_headers(response):
     return response
 
 
-def is_authenticated():
-    return (
-        hmac.compare_digest(str(session.get('user', '')), CONFIG['ADMIN_USER'])
-        and hmac.compare_digest(
-            str(session.get('session_version', '')),
-            AUTH_SESSION_VERSION,
+SESSION_EPOCH_COUNTER = 'auth:session_epoch'
+
+
+def current_session_epoch():
+    """Number of logouts so far; None (fail closed) when it cannot be read."""
+    if 'session_epoch' not in g:
+        try:
+            # Own connection: this runs mid-request and must not disturb the scoped session.
+            with engine.connect() as connection:
+                g.session_epoch = connection.execute(
+                    select(GlobalCounter.count).where(GlobalCounter.counter_name == SESSION_EPOCH_COUNTER)
+                ).scalar() or 0
+        except Exception as e:
+            logger.error("Session epoch lookup failed (%s)", type(e).__name__)
+            g.session_epoch = None
+    return g.session_epoch
+
+
+def revoke_sessions():
+    """Invalidate every issued session cookie, so a copied cookie dies at logout.
+
+    Returns False when the revocation could not be stored.
+    """
+    session_db = Session()
+    try:
+        updated = session_db.query(GlobalCounter).filter_by(counter_name=SESSION_EPOCH_COUNTER).update(
+            {GlobalCounter.count: GlobalCounter.count + 1}, synchronize_session=False
         )
-    )
+        if not updated:
+            session_db.add(GlobalCounter(counter_name=SESSION_EPOCH_COUNTER, count=1))
+        session_db.commit()
+        return True
+    except Exception as e:
+        logger.error("Session revocation failed (%s)", type(e).__name__)
+        session_db.rollback()
+        return False
+    finally:
+        session_db.close()
+        g.pop('session_epoch', None)
+
+
+def is_authenticated():
+    if not (
+        constant_time_equals(session.get('user', ''), CONFIG['ADMIN_USER'])
+        and constant_time_equals(session.get('session_version', ''), AUTH_SESSION_VERSION)
+    ):
+        return False
+    # Sessions from before the last logout are rejected (missing epoch means 0).
+    epoch = current_session_epoch()
+    return epoch is not None and session.get('session_epoch', 0) == epoch
 
 
 def csrf_token():
@@ -1281,7 +1327,7 @@ def csrf_protected(f):
             return f(*args, **kwargs)
         expected = session.get('_csrf_token', '')
         supplied = request.headers.get('X-CSRF-Token') or request.form.get('csrf_token', '')
-        if not expected or not hmac.compare_digest(str(expected), str(supplied)):
+        if not expected or not constant_time_equals(expected, supplied):
             if request.is_json or request.path.startswith('/api/'):
                 return jsonify({'error': 'Invalid CSRF token'}), 403
             return 'Invalid CSRF token', 403
@@ -1312,7 +1358,7 @@ def login():
     if request.method == 'POST':
         expected_csrf = session.get('_csrf_token', '')
         supplied_csrf = request.form.get('csrf_token', '')
-        if not expected_csrf or not hmac.compare_digest(expected_csrf, supplied_csrf):
+        if not expected_csrf or not constant_time_equals(expected_csrf, supplied_csrf):
             return render_template(
                 'login.html', error='Invalid CSRF token', show_totp=False
             ), 403
@@ -1330,7 +1376,7 @@ def login():
         pending_at = session.get('pending_totp_at', 0)
         if pending_user and totp_code and CONFIG['ADMIN_TOTP_SECRET']:
             pending_valid = (
-                hmac.compare_digest(str(pending_user), CONFIG['ADMIN_USER'])
+                constant_time_equals(pending_user, CONFIG['ADMIN_USER'])
                 and now - float(pending_at) <= 300
             )
             totp = pyotp.TOTP(CONFIG['ADMIN_TOTP_SECRET'])
@@ -1344,8 +1390,8 @@ def login():
             valid_credentials = (
                 username is not None
                 and password is not None
-                and hmac.compare_digest(username, CONFIG['ADMIN_USER'])
-                and hmac.compare_digest(password, CONFIG['ADMIN_PASSWORD'])
+                and constant_time_equals(username, CONFIG['ADMIN_USER'])
+                and constant_time_equals(password, CONFIG['ADMIN_PASSWORD'])
             )
             if not valid_credentials:
                 return render_template(
@@ -1358,9 +1404,15 @@ def login():
                 session['pending_next_endpoint'] = next_endpoint
                 return render_template('login.html', show_totp=True)
 
+        epoch = current_session_epoch()
+        if epoch is None:
+            return render_template(
+                'login.html', error='Sign-in is temporarily unavailable. Please try again.', show_totp=False
+            ), 503
         session.clear()
         session['user'] = CONFIG['ADMIN_USER']
         session['session_version'] = AUTH_SESSION_VERSION
+        session['session_epoch'] = epoch
         session.permanent = True
         csrf_token()
         clear_rate_limit('login')
@@ -1378,6 +1430,9 @@ def login():
 @login_required
 @csrf_protected
 def logout():
+    # Keep the session on failure so the administrator can retry the revocation.
+    if not revoke_sessions():
+        return 'Logout failed: sessions could not be revoked. Please try again.', 503
     session.clear()
     return redirect(url_for('login'))
 
@@ -1420,6 +1475,7 @@ def settings():
     if safe_config['ADMIN_PASSWORD']: safe_config['ADMIN_PASSWORD'] = '********'  # nosec
     if safe_config['ADMIN_TOTP_SECRET']: safe_config['ADMIN_TOTP_SECRET'] = '********'  # nosec
     if safe_config['DISCORD_WEBHOOK_URL']: safe_config['DISCORD_WEBHOOK_URL'] = '********'  # nosec
+    if safe_config['WEBHOOK_URL']: safe_config['WEBHOOK_URL'] = '********'  # nosec
     
     # Mask Database URL password
     import re
@@ -1790,18 +1846,18 @@ def api_blacklist_check():
                 logger.debug("MX lookup failed: %s", error)
 
             # Attempt 1: Default Resolver for main IP
-            ip = socket.gethostbyname(target)
-        except socket.gaierror:
+            ip = public_ipv4(socket.gethostbyname(target))
+        except (OSError, UnicodeError):
+            ip = None
+        if not ip:
+            # Attempt 2: Google DNS Fallback. A private answer from the local resolver is
+            # treated like no answer, so callers cannot tell internal names from unknown ones.
             try:
-                # Attempt 2: Google DNS Fallback
                 resolver = dns.resolver.Resolver()
                 resolver.nameservers = ['8.8.8.8', '8.8.4.4']
-                answers = resolver.resolve(target, 'A')
-                if answers:
-                    ip = str(answers[0])
-                else: raise Exception("No A record")
+                ip = str(resolver.resolve(target, 'A')[0])
             except Exception:
-                return jsonify({'error': 'Could not resolve hostname'}), 400
+                ip = None
 
     # The checker is public: refuse IP literals and names that resolve to non-public
     # addresses (container service names, LAN hosts, loopback), so it cannot be used to
@@ -2020,7 +2076,8 @@ def api_smtp_test():
         
         sock.send(b"QUIT\r\n")
     except SMTPDestinationError as e:
-        return jsonify({'error': str(e)}), 400
+        logger.info("SMTP diagnostic destination rejected: %s", e)
+        return jsonify({'error': SMTP_DESTINATION_REJECTED}), 400
     except Exception as e:
         logger.warning("SMTP diagnostic failed (%s)", type(e).__name__)
         log("Error: connection or protocol check failed")
@@ -2115,6 +2172,14 @@ def api_mail_tester_start():
 
 
 
+# A probe interval below 30 s would flood the monitored mailbox; the UI uses the same floor.
+SEND_INTERVAL_RANGE = (30, 30 * 86400)
+ALERT_THRESHOLD_RANGE = (10, 7 * 86400)
+INVALID_RECIPIENT_TIMING = (
+    f'send_interval must be {SEND_INTERVAL_RANGE[0]}-{SEND_INTERVAL_RANGE[1]} seconds and '
+    f'alert_threshold {ALERT_THRESHOLD_RANGE[0]}-{ALERT_THRESHOLD_RANGE[1]} seconds'
+)
+
 @app.route('/api/recipients', methods=['GET', 'POST'])
 @login_required
 @csrf_protected
@@ -2135,19 +2200,26 @@ def api_recipients():
             } for r in recipients])
             
         elif request.method == 'POST':
-            data = request.json
-            if not data or 'email' not in data:
+            data = request.get_json(silent=True)
+            if not isinstance(data, dict):
                 return jsonify({'error': 'Email required'}), 400
-            
-            existing = session.query(Recipient).filter_by(email=data['email']).first()
+            address = valid_email(data.get('email'))
+            if not address:
+                return jsonify({'error': 'A valid email address is required'}), 400
+            send_interval = bounded_int(data.get('send_interval', 3600), *SEND_INTERVAL_RANGE)
+            alert_threshold = bounded_int(data.get('alert_threshold', 300), *ALERT_THRESHOLD_RANGE)
+            if send_interval is None or alert_threshold is None:
+                return jsonify({'error': INVALID_RECIPIENT_TIMING}), 400
+
+            existing = session.query(Recipient).filter_by(email=address).first()
             if existing:
                 return jsonify({'error': 'Recipient already exists'}), 400
                 
             new_r = Recipient(
-                email=data['email'], 
+                email=address,
                 active=True,
-                send_interval=int(data.get('send_interval', 3600)),
-                alert_threshold=int(data.get('alert_threshold', 300)),
+                send_interval=send_interval,
+                alert_threshold=alert_threshold,
                 email_alerts_enabled=bool(data.get('email_alerts_enabled', True)),
                 discord_alerts_enabled=bool(data.get('discord_alerts_enabled', True)),
                 webhook_alerts_enabled=bool(data.get('webhook_alerts_enabled', True))
@@ -2189,16 +2261,22 @@ def update_recipient(r_id):
         if not r:
             return jsonify({'error': 'Not found'}), 404
         
-        data = request.json
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({'error': 'JSON object required'}), 400
+        send_interval = bounded_int(data.get('send_interval', 3600), *SEND_INTERVAL_RANGE)
+        alert_threshold = bounded_int(data.get('alert_threshold', 300), *ALERT_THRESHOLD_RANGE)
+        if send_interval is None or alert_threshold is None:
+            return jsonify({'error': INVALID_RECIPIENT_TIMING}), 400
         if 'send_interval' in data:
-            r.send_interval = int(data['send_interval'])
+            r.send_interval = send_interval
             # If the interval was shortened, adjust next_send_at so it happens sooner
             # We set it to now + new_interval, or just now if it was long ago
             now = utc_now()
             r.next_send_at = now + datetime.timedelta(seconds=r.send_interval)
             logger.info(f"Updated interval for {r.email} to {r.send_interval}s. Next send at: {r.next_send_at}")
         if 'alert_threshold' in data:
-            r.alert_threshold = int(data['alert_threshold'])
+            r.alert_threshold = alert_threshold
         if 'active' in data:
             r.active = bool(data['active'])
         if 'email_alerts_enabled' in data:
@@ -2218,21 +2296,26 @@ def update_recipient(r_id):
 
 MAX_ICON_BYTES = 512 * 1024
 INVALID_WIDGET_URL = 'URL must be an absolute http:// or https:// link'
+SMTP_DESTINATION_REJECTED = 'SMTP destination rejected: use an allowlisted public host and port'
 
 def save_widget_icon(file):
-    """Stores an uploaded raster icon under a server-chosen name and returns its URL path."""
+    """Stores an uploaded raster icon under a server-chosen name.
+
+    Returns (url_path, None) on success or (None, user-facing error message).
+    Errors are returned, not raised, so no exception text reaches the client.
+    """
     data = file.read(MAX_ICON_BYTES + 1)
     if len(data) > MAX_ICON_BYTES:
-        raise ValueError('Icon must be at most 512 KB')
+        return None, 'Icon must be at most 512 KB'
     # The extension (and therefore the served Content-Type) comes from the magic bytes,
     # never from the client-supplied filename, so HTML/SVG payloads are rejected.
     ext = detect_image_type(data)
     if ext is None:
-        raise ValueError('Icon must be a PNG, JPEG, GIF, WebP or ICO image')
+        return None, 'Icon must be a PNG, JPEG, GIF, WebP or ICO image'
     filename = f"{uuid.uuid4().hex}.{ext}"
     with open(os.path.join(UPLOAD_FOLDER, filename), 'wb') as fh:
         fh.write(data)
-    return f"/custom_icons/{filename}"
+    return f"/custom_icons/{filename}", None
 
 @app.route('/api/widgets', methods=['GET', 'POST'])
 @login_required
@@ -2258,6 +2341,9 @@ def api_widgets():
             
             if not title or not raw_url:
                 return jsonify({'error': 'Title and URL required'}), 400
+            field_error = widget_field_error(title, icon, size)
+            if field_error:
+                return jsonify({'error': field_error}), 400
             url = safe_widget_url(raw_url)
             if not url:
                 return jsonify({'error': INVALID_WIDGET_URL}), 400
@@ -2266,10 +2352,9 @@ def api_widgets():
             if 'icon_file' in request.files:
                 file = request.files['icon_file']
                 if file and file.filename:
-                    try:
-                        image_path = save_widget_icon(file)
-                    except ValueError as e:
-                        return jsonify({'error': str(e)}), 400
+                    image_path, icon_error = save_widget_icon(file)
+                    if icon_error:
+                        return jsonify({'error': icon_error}), 400
 
             new_w = CustomWidget(
                 title=title,
@@ -2301,13 +2386,22 @@ def serve_custom_icon(filename):
     response.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
     return response
 
+MAX_WIDGETS_REORDER = 500
+
 @app.route('/api/widgets/reorder', methods=['POST'])
 @login_required
 @csrf_protected
 def api_widgets_reorder():
     session_db = Session()
     try:
-        order_list = request.json.get('order', [])
+        payload = request.get_json(silent=True)
+        order_list = payload.get('order') if isinstance(payload, dict) else None
+        if not isinstance(order_list, list) or len(order_list) > MAX_WIDGETS_REORDER:
+            return jsonify({'error': 'order must be a list of widget IDs'}), 400
+        # The page sends the IDs as data-attribute strings.
+        order_list = [bounded_int(w_id, 1, 2**31 - 1) for w_id in order_list]
+        if None in order_list:
+            return jsonify({'error': 'order must be a list of widget IDs'}), 400
         for index, w_id in enumerate(order_list):
             widget = session_db.get(CustomWidget, w_id)
             if widget:
@@ -2348,7 +2442,13 @@ def api_widget_detail(w_id):
         elif request.method == 'PUT' or (request.method == 'POST' and request.form.get('_method') == 'PUT'):
             # Support both JSON and multipart for updates
             if request.is_json:
-                data = request.json
+                data = request.get_json(silent=True)
+                if not isinstance(data, dict):
+                    return jsonify({'error': 'JSON object required'}), 400
+                is_private = data.get('is_private', widget.is_private)
+                order = bounded_int(data.get('order', widget.order or 0), 0, MAX_WIDGETS_REORDER)
+                if not isinstance(is_private, bool) or order is None:
+                    return jsonify({'error': 'is_private must be a boolean and order a small non-negative integer'}), 400
                 if 'url' in data:
                     url = safe_widget_url(data.get('url'))
                     if not url:
@@ -2358,8 +2458,8 @@ def api_widget_detail(w_id):
                 widget.icon = data.get('icon', widget.icon)
                 widget.color = safe_widget_color(data.get('color'), widget.color)
                 widget.size = data.get('size', widget.size)
-                widget.is_private = data.get('is_private', widget.is_private)
-                widget.order = data.get('order', widget.order)
+                widget.is_private = is_private
+                widget.order = order
             else:
                 if 'url' in request.form:
                     url = safe_widget_url(request.form.get('url'))
@@ -2373,14 +2473,19 @@ def api_widget_detail(w_id):
                 if 'is_private' in request.form:
                     widget.is_private = request.form.get('is_private').lower() == 'true'
                 
-                if 'icon_file' in request.files:
-                    file = request.files['icon_file']
-                    if file and file.filename:
-                        try:
-                            widget.image_path = save_widget_icon(file)
-                        except ValueError as e:
-                            return jsonify({'error': str(e)}), 400
 
+            field_error = widget_field_error(widget.title, widget.icon, widget.size)
+            if field_error:
+                session_db.rollback()
+                return jsonify({'error': field_error}), 400
+            # Stored only after validation so a rejected update leaves no orphaned file.
+            file = request.files.get('icon_file')
+            if file and file.filename:
+                image_path, icon_error = save_widget_icon(file)
+                if icon_error:
+                    session_db.rollback()
+                    return jsonify({'error': icon_error}), 400
+                widget.image_path = image_path
             session_db.commit()
             return jsonify({'message': 'Updated'})
     finally:
@@ -2464,11 +2569,22 @@ def api_stats_overview():
     finally:
         session_db.close()
 
+def public_api_limited():
+    """429 response once an anonymous caller exceeds the dashboard polling budget."""
+    # Generous for a human reloading the dashboard, tight enough to stop scraping.
+    allowed, retry_after, _ = check_rate_limit('public-stats', 120)
+    if allowed:
+        return None
+    return jsonify({'error': 'Rate limit exceeded', 'retry_after': retry_after}), 429
+
 @app.route('/api/stats')
 def api_stats():
     """Returns the latest probe for each ACTIVE recipient."""
-    session_db = Session()
     is_logged_in = is_authenticated()
+    limited = None if is_logged_in else public_api_limited()
+    if limited:
+        return limited
+    session_db = Session()
     try:
         # 1. Get list of all currently existing recipient emails
         active_recipient_emails = [r.email for r in session_db.query(Recipient).all()]
@@ -2515,8 +2631,11 @@ MAX_HISTORY_LIMIT = 500
 @app.route('/api/history')
 def api_history():
     """Returns history, optionally filtered by recipient."""
-    session_db = Session()
     is_logged_in = is_authenticated()
+    limited = None if is_logged_in else public_api_limited()
+    if limited:
+        return limited
+    session_db = Session()
     try:
         limit = min(max(request.args.get('limit', 100, type=int), 1), MAX_HISTORY_LIMIT)
         recipient = request.args.get('recipient')
@@ -2556,7 +2675,7 @@ def api_history():
         session_db.close()
 
 def cleanup_old_probes():
-    """Deletes probes older than 7 days and metrics older than 30 days."""
+    """Deletes probes after 7 days, metrics after 30, mail tests and rate-limit hits after 1."""
     session_db = Session()
     try:
         # 1. Clean Probes (7 days)
@@ -2566,6 +2685,12 @@ def cleanup_old_probes():
         # 2. Clean Metric Events (30 days) - keep longer for Day stats
         cutoff_metrics = utc_now() - datetime.timedelta(days=30)
         deleted_metrics = session_db.query(MetricEvent).filter(MetricEvent.timestamp < cutoff_metrics).delete()
+
+        # 3. Uncollected mail tests hold full message text, and rate-limit rows hold
+        # client IPs; neither is needed after a day.
+        cutoff_day = utc_now() - datetime.timedelta(days=1)
+        session_db.query(MailTest).filter(MailTest.received_at < cutoff_day).delete()
+        session_db.query(RateLimitEvent).filter(RateLimitEvent.created_at < cutoff_day).delete()
 
         session_db.commit()
         if deleted_probes > 0 or deleted_metrics > 0:
