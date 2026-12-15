@@ -4,11 +4,11 @@ psycopg2-binary==2.9.13
 APScheduler==3.11.3
 requests==2.34.2
 python-dotenv==1.2.4
-pyotp==2.12.4
+pyotp==2.12.5
 dnspython==2.9.2
 python-dateutil==3.0.0
 tldextract==5.4.0
-filelock==4.3.3
+filelock==4.5.0
 packaging==26.4
 colorama==0.4.6
 gunicorn==27.0.1
