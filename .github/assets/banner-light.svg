@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="title">
+<title id="title">MailDT: Measure mail delivery, not just SMTP acceptance.</title>
+<defs><linearGradient id="wash" x1="0%" y1="0%" x2="100%" y2="100%"><stop stop-color="#176c60"/><stop offset="1" stop-color="#21a96e"/></linearGradient>
+    <filter id="blur"><feGaussianBlur stdDeviation="30"/></filter><pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#192234"/></pattern>
+    <clipPath id="window"><rect width="1280" height="320" rx="26"/></clipPath><clipPath id="typing"><rect class="reveal" x="0" y="0" width="880" height="52"/></clipPath></defs><style>@media (prefers-reduced-motion: reduce){*{animation:none!important}}
+.wash{animation:drift 8s ease-in-out infinite alternate}.a{animation:float 9s ease-in-out -2s infinite alternate}.b{animation:float 11s ease-in-out -6s infinite alternate}.c{animation:float 8s ease-in-out -3s infinite alternate}.mark{animation:draw 1.5s ease-out both;stroke-dasharray:360;stroke-dashoffset:0}.title{animation:enter .6s .45s ease-out both}.reveal{transform-origin:0 0;animation:type .9s .8s steps(30) both}
+    @keyframes drift{from{transform:translateX(-22px)}to{transform:translateX(154px)}}@keyframes float{from{transform:translate(-28px,7px)}to{transform:translate(31px,-9px)}}@keyframes draw{from{stroke-dashoffset:360;opacity:.5}to{stroke-dashoffset:0;opacity:1}}@keyframes enter{from{transform:translateY(7px);opacity:0}to{transform:translateY(0);opacity:1}}@keyframes type{from{transform:scaleX(0)}to{transform:scaleX(1)}}</style>
+<g clip-path="url(#window)">
+    <rect width="1280" height="320" fill="#f7f8fb"/>
+    <rect class="wash" x="-185" y="-55" width="1550" height="440" rx="90" fill="url(#wash)" opacity=".13"/>
+    <g filter="url(#blur)" opacity=".24">
+      <ellipse class="a" cx="1050" cy="92" rx="196" ry="76" fill="#21a96e"/>
+      <ellipse class="b" cx="1020" cy="285" rx="150" ry="51" fill="#176c60"/>
+      <ellipse class="c" cx="168" cy="294" rx="137" ry="45" fill="#21a96e"/>
+    </g>
+    <rect width="1280" height="320" fill="url(#grid)" opacity=".055"/>
+    <rect x="76" y="84" width="120" height="120" rx="28" fill="#ffffff" stroke="#dae1ec"/>
+    <g transform="translate(104 113)"><path class="mark" d="M5 10H59V54H5ZM7 12L32 35L57 12" fill="none" stroke="#176c60" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></g>
+    <text class="title" x="237" y="150" fill="#192234" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-weight="750" font-size="63">MailDT</text>
+    <g transform="translate(240 165)" clip-path="url(#typing)"><text x="0" y="34" fill="#384960" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="32">Measure mail delivery, not just SMTP acceptance.</text></g>
+    </g>
+</svg>
