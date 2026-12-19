@@ -225,7 +225,8 @@ MailDT intentionally fails closed:
 - decoder HTTP requests require HTTPS, do not follow redirects, have connect/read deadlines, and reject responses above 512 KiB; anonymous decoder runs perform no DNS or IP-geolocation lookups, and decoder errors are logged server-side instead of returned
 - the Content-Security-Policy allows no third-party hosts: only same-origin resources, inline scripts carrying a per-request nonce, inline styles, and `data:` images and fonts; untrusted values (mail headers, decoder output, remote SMTP replies) are HTML-escaped before rendering
 - Pin links must be absolute `http(s)` URLs, and Pin icons must be PNG, JPEG, GIF, WebP, or ICO files (max 512 KB, detected by content); icons are served with a fixed image type and a sandboxing CSP
-- Mail Tester IDs are generated server-side and bound to the browser session that started the test; history queries return at most 500 rows, and anonymous callers can only filter by the masked recipient shown on the dashboard
+- Mail Tester IDs are generated server-side and bound to the browser session that started the test. The consuming result endpoint requires POST and the session CSRF token; results are not cacheable. Reload an already-open tester page after upgrading.
+- History queries return at most 500 rows, and anonymous callers can only filter by the masked recipient shown on the dashboard. Anonymous visitors can fetch only icons currently referenced by public widgets.
 - the container runs as UID/GID 65532, has no runtime package manager, and is deployed read-only with all Linux capabilities dropped
 
 The normal configured SMTP/IMAP monitor can reach private mail infrastructure. The interactive SMTP diagnostic is deliberately stricter because it accepts a browser-supplied target.
