@@ -197,7 +197,7 @@
     function checkTest() {
         if (!currentTestId) return;
         
-        fetch('/api/mail-tester/check/' + encodeURIComponent(currentTestId))
+        fetch('/api/mail-tester/check/' + encodeURIComponent(currentTestId), { method: 'POST' })
             .then(res => {
                 if (res.status === 404) {
                     stopTest("This test is no longer active. Please start a new one.");

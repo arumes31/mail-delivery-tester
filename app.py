@@ -27,6 +27,7 @@ import pyotp
 import requests
 from flask import (
     Flask,
+    abort,
     g,
     jsonify,
     redirect,
@@ -1240,6 +1241,9 @@ if CONFIG['TRUSTED_PROXY_CIDRS']:
 
 @app.after_request
 def apply_security_headers(response):
+    if request.endpoint in {'api_mail_tester_check', 'serve_custom_icon'}:
+        response.cache_control.no_store = True
+        response.cache_control.private = True
     # Routes serving user content (custom icons) set a stricter policy themselves.
     if 'Content-Security-Policy' not in response.headers:
         response.headers['Content-Security-Policy'] = (
@@ -2097,7 +2101,8 @@ def api_smtp_test():
 MAIL_TESTS_PER_SESSION = 5
 MAX_ACTIVE_MAIL_TESTS = 100
 
-@app.route('/api/mail-tester/check/<test_id>')
+@app.route('/api/mail-tester/check/<test_id>', methods=['POST'])
+@csrf_protected
 def api_mail_tester_check(test_id):
     if test_id not in session.get('mail_tests', []):
         return jsonify({'error': 'Unknown test ID'}), 404
@@ -2374,6 +2379,14 @@ def api_widgets():
 
 @app.route('/custom_icons/<filename>')
 def serve_custom_icon(filename):
+    if not is_authenticated():
+        # A known file URL is not sufficient to read private or orphaned icons.
+        with Session() as session_db:
+            public = session_db.query(CustomWidget.id).filter_by(
+                image_path=f'/custom_icons/{filename}', is_private=False,
+            ).first()
+        if public is None:
+            abort(404)
     ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else ''
     mimetype = WIDGET_ICON_TYPES.get('jpg' if ext == 'jpeg' else ext)
     if mimetype:
