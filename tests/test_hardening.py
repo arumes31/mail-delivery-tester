@@ -137,7 +137,28 @@ def test_widget_upload_rejects_html_and_serves_png_sandboxed(client):
     os.remove(os.path.join(maildt.UPLOAD_FOLDER, os.path.basename(image_path)))
 
 
+def test_private_and_orphan_widget_icons_are_not_public(client, monkeypatch, tmp_path):
+    monkeypatch.setattr(maildt, 'UPLOAD_FOLDER', str(tmp_path))
+    for name in ('public.png', 'private.png', 'orphan.png'):
+        (tmp_path / name).write_bytes(PNG)
+    with maildt.Session() as session_db:
+        session_db.add_all([
+            maildt.CustomWidget(title='Public', url='https://example.com', image_path='/custom_icons/public.png'),
+            maildt.CustomWidget(title='Private', url='https://example.com', image_path='/custom_icons/private.png', is_private=True),
+        ])
+        session_db.commit()
+    public = client.get('/custom_icons/public.png', base_url=BASE)
+    assert public.status_code == 200 and public.cache_control.no_store
+    assert client.get('/custom_icons/private.png', base_url=BASE).status_code == 404
+    assert client.get('/custom_icons/orphan.png', base_url=BASE).status_code == 404
+
+    set_session(client, authenticated=True)
+    private = client.get('/custom_icons/private.png', base_url=BASE)
+    assert private.status_code == 200 and private.cache_control.no_store
+
+
 def test_legacy_non_image_upload_is_served_as_attachment(client):
+    set_session(client, authenticated=True)
     path = os.path.join(maildt.UPLOAD_FOLDER, 'legacy_test.html')
     with open(path, 'wb') as fh:
         fh.write(b'<script>alert(1)</script>')
@@ -190,9 +211,22 @@ def test_mail_tester_ids_are_server_generated_and_session_bound(client, monkeypa
     test_id = response.get_json()['test_id']
     assert len(test_id) >= 20
 
-    assert client.get(f'/api/mail-tester/check/{test_id}', base_url=BASE).get_json() == {'found': False}
+    endpoint = f'/api/mail-tester/check/{test_id}'
+    headers = {'X-CSRF-Token': CSRF}
+    assert client.post(endpoint, base_url=BASE, headers=headers).get_json() == {'found': False}
+    with maildt.Session() as session_db:
+        session_db.add(maildt.MailTest(test_id=test_id, subject='Synthetic test mail'))
+        session_db.commit()
+    assert client.get(endpoint, base_url=BASE).status_code == 405
+    assert client.post(endpoint, base_url=BASE).status_code == 403
     with maildt.app.test_client() as other:
-        assert other.get(f'/api/mail-tester/check/{test_id}', base_url=BASE).status_code == 404
+        set_session(other)
+        assert other.post(endpoint, base_url=BASE, headers=headers).status_code == 404
+
+    result = client.post(endpoint, base_url=BASE, headers=headers)
+    assert result.get_json()['subject'] == 'Synthetic test mail'
+    assert result.cache_control.private and result.cache_control.no_store
+    assert client.post(endpoint, base_url=BASE, headers=headers).status_code == 404
 
 
 def test_mail_tester_start_is_rate_limited(client, monkeypatch):
